@@ -1,0 +1,20 @@
+# Go binaries and test outputs
+/flowweaver
+/flowweaver.exe
+*.exe
+*.test
+*.out
+
+# SQLite WAL database files
+*.db
+*.db-shm
+*.db-wal
+
+# Local environment overrides
+.env
+
+# Node / Playwright verification artifacts (temporary)
+node_modules/
+playwright-report/
+test-results/
+/tmp/
