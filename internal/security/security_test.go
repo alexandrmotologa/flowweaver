@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/netip"
 	"testing"
@@ -131,5 +132,26 @@ func TestRateLimiter(t *testing.T) {
 	}
 	if !rl.Allow("wf1", now.Add(1100*time.Millisecond)) {
 		t.Fatal("request after refill should be allowed")
+	}
+}
+
+func TestUSDToMicroUSDRoundingAndForwardHeaders(t *testing.T) {
+	v, err := USDToMicroUSD(0.29)
+	if err != nil || v != 290_000 {
+		t.Fatalf("expected 290000 for $0.29, got %d err=%v", v, err)
+	}
+	if _, err := USDToMicroUSD(-1); err == nil {
+		t.Fatal("expected error for negative USD")
+	}
+	if _, err := USDToMicroUSD(math.NaN()); err == nil {
+		t.Fatal("expected error for NaN USD")
+	}
+
+	h := http.Header{}
+	h.Set("X-Correlation-Id", "corr-99")
+	h.Set("Authorization", "Bearer secret")
+	fwd := ExtractForwardableHeaders(h)
+	if fwd["X-Correlation-Id"] != "corr-99" || fwd["Authorization"] != "" {
+		t.Fatalf("unexpected forwardable headers: %+v", fwd)
 	}
 }

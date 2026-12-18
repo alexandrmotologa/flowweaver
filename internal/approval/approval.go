@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -167,12 +168,12 @@ func ParsePayloadAmountMicroUSD(payload []byte) int64 {
 		if raw, ok := m[key]; ok {
 			switch v := raw.(type) {
 			case float64:
-				if v > 0 {
-					return int64(v * 1_000_000)
+				if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+					return int64(math.Round(v * 1_000_000))
 				}
 			case string:
-				if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
-					return int64(f * 1_000_000)
+				if f, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f > 0 {
+					return int64(math.Round(f * 1_000_000))
 				}
 			}
 		}

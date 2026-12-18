@@ -169,6 +169,7 @@ html, body {
 input[type="text"],
 input[type="url"],
 input[type="number"],
+input[type="password"],
 .json-editor {
   background: var(--bg);
   color: var(--text);
@@ -778,6 +779,26 @@ input:hover,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.editor-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.diff-summary {
+  margin-bottom: 14px;
+}
+
+.diff-line-add {
+  color: var(--lime-text);
+}
+
+.diff-line-del {
+  color: var(--crimson-text);
 }
 
 .json-badge {

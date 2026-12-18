@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -336,6 +337,49 @@ func HashPayload(workflowSlug string, raw []byte) string {
 	h.Write([]byte(":"))
 	h.Write(canonical)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// USDToMicroUSD converts a non-negative finite USD amount into integer micro-dollars using rounding.
+func USDToMicroUSD(usd float64) (int64, error) {
+	if math.IsNaN(usd) || math.IsInf(usd, 0) || usd < 0 {
+		return 0, errors.New("USD amount must be a finite non-negative number")
+	}
+	if usd > 9_000_000 {
+		return 0, errors.New("USD amount exceeds supported cap")
+	}
+	return int64(math.Round(usd * 1_000_000)), nil
+}
+
+// ExtractForwardableHeaders selects safe correlation headers to propagate downstream to n8n.
+func ExtractForwardableHeaders(h http.Header) map[string]string {
+	out := make(map[string]string)
+	for _, key := range []string{"X-Request-Id", "X-Correlation-Id", "Traceparent", "Tracestate"} {
+		if v := strings.TrimSpace(h.Get(key)); v != "" {
+			out[key] = v
+		}
+	}
+	return out
+}
+
+// ParseSafeHeadersJSON extracts only safe correlation headers from stored JSON header maps.
+func ParseSafeHeadersJSON(headersJSON string) map[string]string {
+	if strings.TrimSpace(headersJSON) == "" {
+		return nil
+	}
+	var raw map[string]string
+	if err := json.Unmarshal([]byte(headersJSON), &raw); err != nil {
+		return nil
+	}
+	out := make(map[string]string)
+	for k, v := range raw {
+		switch strings.ToLower(k) {
+		case "x-request-id", "x-correlation-id", "traceparent", "tracestate":
+			if strings.TrimSpace(v) != "" && v != "[REDACTED]" {
+				out[k] = v
+			}
+		}
+	}
+	return out
 }
 
 // RateLimiter implements a per-key token bucket rate limiter safe for concurrent access.

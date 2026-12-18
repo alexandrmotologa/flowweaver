@@ -515,6 +515,19 @@ func (s *Store) SetBreakerState(ctx context.Context, slug, state string, openedA
 	return nil
 }
 
+// DeleteWorkflow deletes a workflow and its cascaded records by slug.
+func (s *Store) DeleteWorkflow(ctx context.Context, slug string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM workflows WHERE slug = ?`, slug)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // AcquireIdempotencyLock atomically claims an idempotency key or returns a cached/in-flight/mismatch result.
 func (s *Store) AcquireIdempotencyLock(ctx context.Context, workflowSlug, idemKey, requestHash string, ttlSeconds, staleTimeoutSeconds int64, now time.Time) (*LockResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -832,6 +845,27 @@ func (s *Store) UpdateDLQAttempt(ctx context.Context, id, status string, httpSta
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// DismissDLQEvent marks a pending or held DLQ entry as REJECTED so operators can retire obsolete items.
+func (s *Store) DismissDLQEvent(ctx context.Context, id string, now time.Time) error {
+	ts := now.Unix()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE dlq_events
+		SET status = ?, updated_at = ?, resolved_at = ?
+		WHERE id = ? AND status IN (?, ?)
+	`, DLQRejected, ts, ts, id, DLQPending, DLQHoldBudget)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		if _, gerr := s.GetDLQEvent(ctx, id); gerr != nil {
+			return gerr
+		}
+		return errors.New("only PENDING or HOLD_BUDGET_EXCEEDED DLQ items can be dismissed")
 	}
 	return nil
 }

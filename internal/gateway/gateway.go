@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 
 type Config struct {
 	HMACSecret        []byte
+	AdminToken        string
 	AllowLocalTargets bool
 	RateLimitRPS      float64
 	RateLimitBurst    float64
@@ -104,21 +106,41 @@ func (s *Server) recordAndPublish(ctx context.Context, evt store.EventRecord, no
 	}
 }
 
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.AdminToken == "" {
+			next(w, r)
+			return
+		}
+		tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if tok == "" {
+			tok = strings.TrimSpace(r.Header.Get("X-FlowWeaver-Admin-Token"))
+		}
+		if len(tok) != len(s.cfg.AdminToken) || subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.AdminToken)) != 1 {
+			writeJSONError(w, http.StatusUnauthorized, "ADMIN_AUTH_REQUIRED", "valid FLOWWEAVER_ADMIN_TOKEN bearer token is required")
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("POST /ingest/{slug}", s.handleIngest)
 
 	s.mux.HandleFunc("GET /api/summary", s.handleSummary)
 	s.mux.HandleFunc("GET /api/workflows", s.handleListWorkflows)
-	s.mux.HandleFunc("POST /api/workflows", s.handleUpsertWorkflow)
-	s.mux.HandleFunc("POST /api/workflows/{slug}/breaker", s.handleForceBreaker)
-	s.mux.HandleFunc("POST /api/spend/report", s.handleReportSpend)
+	s.mux.HandleFunc("POST /api/workflows", s.requireAdmin(s.handleUpsertWorkflow))
+	s.mux.HandleFunc("DELETE /api/workflows/{slug}", s.requireAdmin(s.handleDeleteWorkflow))
+	s.mux.HandleFunc("POST /api/workflows/{slug}/breaker", s.requireAdmin(s.handleForceBreaker))
+	s.mux.HandleFunc("POST /api/spend/report", s.requireAdmin(s.handleReportSpend))
 
 	s.mux.HandleFunc("GET /api/dlq", s.handleListDLQ)
 	s.mux.HandleFunc("GET /api/dlq/{id}", s.handleGetDLQ)
-	s.mux.HandleFunc("POST /api/dlq/{id}/patch", s.handlePatchDLQ)
-	s.mux.HandleFunc("POST /api/dlq/{id}/replay", s.handleReplayDLQ)
-	s.mux.HandleFunc("POST /api/dlq/replay-batch", s.handleReplayBatchDLQ)
+	s.mux.HandleFunc("POST /api/dlq/{id}/patch", s.requireAdmin(s.handlePatchDLQ))
+	s.mux.HandleFunc("POST /api/dlq/{id}/replay", s.requireAdmin(s.handleReplayDLQ))
+	s.mux.HandleFunc("POST /api/dlq/{id}/dismiss", s.requireAdmin(s.handleDismissDLQ))
+	s.mux.HandleFunc("POST /api/dlq/replay-batch", s.requireAdmin(s.handleReplayBatchDLQ))
 
 	s.mux.HandleFunc("GET /api/approvals", s.handleListApprovals)
 	s.mux.HandleFunc("GET /api/approvals/{id}/decide", s.handleDecideApproval)
@@ -128,8 +150,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/events/stream", s.handleEventStream)
 
 	s.mux.HandleFunc("GET /api/sim/mode", s.handleGetSimMode)
-	s.mux.HandleFunc("POST /api/sim/mode", s.handleSetSimMode)
-	s.mux.HandleFunc("POST /api/sim/trigger", s.handleSimTrigger)
+	s.mux.HandleFunc("POST /api/sim/mode", s.requireAdmin(s.handleSetSimMode))
+	s.mux.HandleFunc("POST /api/sim/trigger", s.requireAdmin(s.handleSimTrigger))
 
 	s.mux.Handle("/sim/n8n/", s.sim)
 	s.mux.Handle("/", ui.Handler())
@@ -360,12 +382,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check Human-in-the-Loop approval gate.
+	// Check Human-in-the-Loop approval gate before claiming/completing any HALF_OPEN probe.
 	payloadAmount := approval.ParsePayloadAmountMicroUSD(rawBody)
 	needsApproval := wf.RequireHumanApproval || (wf.ApprovalThresholdMicroUSD > 0 && payloadAmount >= wf.ApprovalThresholdMicroUSD)
 	if needsApproval {
 		if dec.IsHalfOpenProbe {
-			_ = s.breaker.CompleteProbe(r.Context(), slug, true, now)
+			// Release probe lock without closing the breaker; real forward happens upon approval.
+			_ = s.store.SetBreakerState(r.Context(), slug, store.BreakerHalfOpen, wf.BreakerOpenedAt, false, now)
 		}
 		reason := "workflow requires human approval"
 		if !wf.RequireHumanApproval && payloadAmount >= wf.ApprovalThresholdMicroUSD {
@@ -417,7 +440,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Forward live payload to downstream n8n target.
-	status, respObj, err := s.forwardAndTrack(r.Context(), wf, idemKey, eventID, rawBody, headersJSON, dec.IsHalfOpenProbe, r.Header.Get("X-Sim-Fault"), now, started)
+	status, respObj, err := s.forwardAndTrack(r.Context(), wf, idemKey, eventID, rawBody, headersJSON, dec.IsHalfOpenProbe, r.Header.Get("X-Sim-Fault"), "FORWARDED", now, started)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "FORWARD_FAILED", err.Error())
 		return
@@ -439,6 +462,7 @@ func (s *Server) forwardAndTrack(
 	headersJSON string,
 	isHalfOpenProbe bool,
 	simFaultHeader string,
+	successOutcome string,
 	now, started time.Time,
 ) (int, map[string]any, error) {
 	if _, err := security.ValidateTargetURL(wf.TargetURL, s.cfg.AllowLocalTargets, security.DefaultLookupIP); err != nil {
@@ -476,6 +500,9 @@ func (s *Server) forwardAndTrack(
 	fwdReq.Header.Set("X-FlowWeaver-Event-Id", eventID)
 	fwdReq.Header.Set("X-FlowWeaver-Idempotency-Key", idemKey)
 	fwdReq.Header.Set("X-FlowWeaver-Workflow", wf.Slug)
+	for k, v := range security.ParseSafeHeadersJSON(headersJSON) {
+		fwdReq.Header.Set(k, v)
+	}
 	if simFaultHeader != "" {
 		fwdReq.Header.Set("X-Sim-Fault", simFaultHeader)
 	}
@@ -549,11 +576,14 @@ func (s *Server) forwardAndTrack(
 		}
 		rb, _ := json.Marshal(respObj)
 		_ = s.store.CompleteIdempotencyKey(ctx, wf.Slug, idemKey, store.IdemSucceeded, http.StatusOK, map[string]string{"X-FlowWeaver-Status": "FORWARDED"}, string(rb), time.Now().UTC())
+		if successOutcome == "" {
+			successOutcome = "FORWARDED"
+		}
 		s.recordAndPublish(ctx, store.EventRecord{
 			WorkflowSlug: wf.Slug,
 			EventID:      eventID,
 			IdemKey:      idemKey,
-			Outcome:      "FORWARDED",
+			Outcome:      successOutcome,
 			HTTPStatus:   resp.StatusCode,
 			LatencyMS:    latencyMS,
 			CostMicroUSD: wf.EstimatedCostMicroUSD,
@@ -621,6 +651,7 @@ func (s *Server) handleSummary(w http.ResponseWriter, r *http.Request) {
 		"sim_mode":            s.sim.Mode(),
 		"sim_received_count":  s.sim.ReceivedCount(),
 		"allow_local_targets": s.cfg.AllowLocalTargets,
+		"admin_auth_required": s.cfg.AdminToken != "",
 	})
 }
 
@@ -635,17 +666,17 @@ func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpsertWorkflow(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Slug                    string  `json:"slug"`
-		Name                    string  `json:"name"`
-		TargetURL               string  `json:"target_url"`
-		HourlyCapUSD            float64 `json:"hourly_cap_usd"`
-		DailyCapUSD             float64 `json:"daily_cap_usd"`
-		EstimatedCostUSD        float64 `json:"estimated_cost_usd"`
-		RequireHumanApproval    bool    `json:"require_human_approval"`
-		ApprovalThresholdUSD    float64 `json:"approval_threshold_usd"`
-		DedupTTLSeconds         int64   `json:"dedup_ttl_seconds"`
-		TimeoutMS               int64   `json:"timeout_ms"`
-		BreakerCooldownSeconds  int64   `json:"breaker_cooldown_seconds"`
+		Slug                   string  `json:"slug"`
+		Name                   string  `json:"name"`
+		TargetURL              string  `json:"target_url"`
+		HourlyCapUSD           float64 `json:"hourly_cap_usd"`
+		DailyCapUSD            float64 `json:"daily_cap_usd"`
+		EstimatedCostUSD       float64 `json:"estimated_cost_usd"`
+		RequireHumanApproval   bool    `json:"require_human_approval"`
+		ApprovalThresholdUSD   float64 `json:"approval_threshold_usd"`
+		DedupTTLSeconds        int64   `json:"dedup_ttl_seconds"`
+		TimeoutMS              int64   `json:"timeout_ms"`
+		BreakerCooldownSeconds int64   `json:"breaker_cooldown_seconds"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&in); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", "invalid workflow JSON body")
@@ -663,27 +694,56 @@ func (s *Server) handleUpsertWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hourlyMicro, err := security.USDToMicroUSD(in.HourlyCapUSD)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_HOURLY_CAP", err.Error())
+		return
+	}
+	dailyMicro, err := security.USDToMicroUSD(in.DailyCapUSD)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_DAILY_CAP", err.Error())
+		return
+	}
+	estMicro, err := security.USDToMicroUSD(in.EstimatedCostUSD)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_ESTIMATED_COST", err.Error())
+		return
+	}
+	threshMicro, err := security.USDToMicroUSD(in.ApprovalThresholdUSD)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_APPROVAL_THRESHOLD", err.Error())
+		return
+	}
+	if hourlyMicro <= 0 {
+		hourlyMicro = 5_000_000
+	}
+	if dailyMicro <= 0 {
+		dailyMicro = 25_000_000
+	}
+	if estMicro <= 0 {
+		estMicro = 20_000
+	}
+	if dailyMicro < hourlyMicro {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_BUDGET_CAPS", "daily_cap_usd must be greater than or equal to hourly_cap_usd")
+		return
+	}
+	if estMicro > hourlyMicro {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_BUDGET_CAPS", "estimated_cost_usd cannot exceed hourly_cap_usd")
+		return
+	}
+
 	wf := store.Workflow{
 		Slug:                      in.Slug,
 		Name:                      strings.TrimSpace(in.Name),
 		TargetURL:                 strings.TrimSpace(in.TargetURL),
-		HourlyCapMicroUSD:         int64(in.HourlyCapUSD * 1_000_000),
-		DailyCapMicroUSD:          int64(in.DailyCapUSD * 1_000_000),
-		EstimatedCostMicroUSD:     int64(in.EstimatedCostUSD * 1_000_000),
+		HourlyCapMicroUSD:         hourlyMicro,
+		DailyCapMicroUSD:          dailyMicro,
+		EstimatedCostMicroUSD:     estMicro,
 		RequireHumanApproval:      in.RequireHumanApproval,
-		ApprovalThresholdMicroUSD: int64(in.ApprovalThresholdUSD * 1_000_000),
+		ApprovalThresholdMicroUSD: threshMicro,
 		DedupTTLSeconds:           in.DedupTTLSeconds,
 		TimeoutMS:                 in.TimeoutMS,
 		BreakerCooldownSeconds:    in.BreakerCooldownSeconds,
-	}
-	if wf.HourlyCapMicroUSD <= 0 {
-		wf.HourlyCapMicroUSD = 5_000_000
-	}
-	if wf.DailyCapMicroUSD <= 0 {
-		wf.DailyCapMicroUSD = 25_000_000
-	}
-	if wf.EstimatedCostMicroUSD <= 0 {
-		wf.EstimatedCostMicroUSD = 20_000
 	}
 
 	if err := s.store.UpsertWorkflow(r.Context(), wf, time.Now().UTC()); err != nil {
@@ -692,6 +752,23 @@ func (s *Server) handleUpsertWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, _ := s.store.GetWorkflow(r.Context(), wf.Slug)
 	writeJSON(w, http.StatusOK, map[string]any{"workflow": saved})
+}
+
+func (s *Server) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request) {
+	slug := r.PathValue("slug")
+	if err := security.ValidateSlug(slug); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "INVALID_SLUG", err.Error())
+		return
+	}
+	if err := s.store.DeleteWorkflow(r.Context(), slug); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "WORKFLOW_NOT_FOUND", "workflow not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": slug})
 }
 
 func (s *Server) handleForceBreaker(w http.ResponseWriter, r *http.Request) {
@@ -730,10 +807,10 @@ func (s *Server) handleForceBreaker(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReportSpend(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		WorkflowSlug        string  `json:"workflow_slug"`
-		EventID             string  `json:"event_id"`
-		ActualCostUSD       float64 `json:"actual_cost_usd"`
-		ActualCostMicroUSD  int64   `json:"actual_cost_micro_usd"`
+		WorkflowSlug       string  `json:"workflow_slug"`
+		EventID            string  `json:"event_id"`
+		ActualCostUSD      float64 `json:"actual_cost_usd"`
+		ActualCostMicroUSD int64   `json:"actual_cost_micro_usd"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&in); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "INVALID_JSON", "invalid spend callback JSON")
@@ -745,7 +822,12 @@ func (s *Server) handleReportSpend(w http.ResponseWriter, r *http.Request) {
 	}
 	micro := in.ActualCostMicroUSD
 	if micro <= 0 && in.ActualCostUSD > 0 {
-		micro = int64(in.ActualCostUSD * 1_000_000)
+		converted, cerr := security.USDToMicroUSD(in.ActualCostUSD)
+		if cerr != nil {
+			writeJSONError(w, http.StatusBadRequest, "INVALID_COST", cerr.Error())
+			return
+		}
+		micro = converted
 	}
 	if micro < 0 {
 		writeJSONError(w, http.StatusBadRequest, "INVALID_COST", "cost must be non-negative")
@@ -865,6 +947,35 @@ func (s *Server) handleReplayBatchDLQ(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"batch": batch})
 }
 
+func (s *Server) handleDismissDLQ(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	now := time.Now().UTC()
+	evt, err := s.store.GetDLQEvent(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "NOT_FOUND", "DLQ item not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, "DB_ERROR", err.Error())
+		return
+	}
+	if err := s.store.DismissDLQEvent(r.Context(), id, now); err != nil {
+		writeJSONError(w, http.StatusConflict, "DISMISS_ERROR", err.Error())
+		return
+	}
+	_ = s.store.CompleteIdempotencyKey(r.Context(), evt.WorkflowSlug, evt.IdemKey, store.IdemHeld, http.StatusGone, map[string]string{"X-FlowWeaver-Status": "DLQ_DISMISSED"}, `{"status":"DLQ_DISMISSED"}`, now)
+	s.recordAndPublish(r.Context(), store.EventRecord{
+		WorkflowSlug: evt.WorkflowSlug,
+		EventID:      evt.EventID,
+		IdemKey:      evt.IdemKey,
+		Outcome:      "REJECTED",
+		HTTPStatus:   http.StatusOK,
+		Detail:       fmt.Sprintf("operator dismissed DLQ item %s", id),
+	}, now)
+	updated, _ := s.store.GetDLQEvent(r.Context(), id)
+	writeJSON(w, http.StatusOK, map[string]any{"item": updated})
+}
+
 func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -956,22 +1067,59 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fwdStatus, fwdObj, fwdErr := s.forwardAndTrack(r.Context(), wf, updated.IdemKey, updated.EventID, []byte(updated.PayloadJSON), updated.HeadersJSON, false, "", now, started)
+	dec, err := s.breaker.Evaluate(r.Context(), wf.Slug, wf.EstimatedCostMicroUSD, now)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "BREAKER_ERROR", err.Error())
+		return
+	}
+	if !dec.Allowed {
+		dlqItem, _ := s.store.CreateDLQEvent(r.Context(), store.DLQEvent{
+			WorkflowSlug:    wf.Slug,
+			IdemKey:         updated.IdemKey,
+			EventID:         updated.EventID,
+			Status:          store.DLQHoldBudget,
+			FailureReason:   "BUDGET_CIRCUIT_OPEN",
+			LastError:       dec.Reason,
+			OriginalPayload: updated.PayloadJSON,
+			PatchedPayload:  updated.PayloadJSON,
+			HeadersJSON:     updated.HeadersJSON,
+			AttemptCount:    0,
+		}, now)
+		dlqID := ""
+		if dlqItem != nil {
+			dlqID = dlqItem.ID
+		}
+		respObj := map[string]any{
+			"status":        "HOLD_BUDGET_EXCEEDED",
+			"workflow":      wf.Slug,
+			"event_id":      updated.EventID,
+			"dlq_id":        dlqID,
+			"breaker_state": dec.State,
+			"reason":        dec.Reason,
+		}
+		rb, _ := json.Marshal(respObj)
+		_ = s.store.CompleteIdempotencyKey(r.Context(), wf.Slug, updated.IdemKey, store.IdemHeld, http.StatusAccepted, map[string]string{"X-FlowWeaver-Status": "HOLD_BUDGET_EXCEEDED"}, string(rb), now)
+		s.recordAndPublish(r.Context(), store.EventRecord{
+			WorkflowSlug: wf.Slug,
+			EventID:      updated.EventID,
+			IdemKey:      updated.IdemKey,
+			Outcome:      "HELD_BUDGET",
+			HTTPStatus:   http.StatusAccepted,
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Detail:       fmt.Sprintf("approved %s held in %s (%s)", updated.ID, dlqID, dec.Reason),
+		}, now)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"approval":   updated,
+			"action":     action,
+			"forwarding": respObj,
+		})
+		return
+	}
+
+	_, fwdObj, fwdErr := s.forwardAndTrack(r.Context(), wf, updated.IdemKey, updated.EventID, []byte(updated.PayloadJSON), updated.HeadersJSON, dec.IsHalfOpenProbe, "", "APPROVED_FORWARDED", now, started)
 	if fwdErr != nil {
 		writeJSONError(w, http.StatusBadGateway, "FORWARD_FAILED", fwdErr.Error())
 		return
-	}
-	if fwdStatus == http.StatusOK {
-		s.recordAndPublish(r.Context(), store.EventRecord{
-			WorkflowSlug: updated.WorkflowSlug,
-			EventID:      updated.EventID,
-			IdemKey:      updated.IdemKey,
-			Outcome:      "APPROVED_FORWARDED",
-			HTTPStatus:   http.StatusOK,
-			LatencyMS:    time.Since(started).Milliseconds(),
-			CostMicroUSD: wf.EstimatedCostMicroUSD,
-			Detail:       fmt.Sprintf("HMAC approval %s signed by %s and forwarded", updated.ID, updated.DecidedBy),
-		}, now)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"approval":   updated,
@@ -1000,14 +1148,23 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "STREAM_UNSUPPORTED", "streaming unsupported")
 		return
 	}
+	// Clear per-request write deadline so SSE stays connected beyond http.Server.WriteTimeout.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+
+	s.sseMu.Lock()
+	if len(s.sseSubs) >= 64 {
+		s.sseMu.Unlock()
+		writeJSONError(w, http.StatusServiceUnavailable, "TOO_MANY_STREAMS", "SSE subscriber limit reached")
+		return
+	}
+	ch := make(chan store.EventRecord, 32)
+	s.sseSubs[ch] = struct{}{}
+	s.sseMu.Unlock()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	ch := make(chan store.EventRecord, 32)
-	s.sseMu.Lock()
-	s.sseSubs[ch] = struct{}{}
-	s.sseMu.Unlock()
 	defer func() {
 		s.sseMu.Lock()
 		delete(s.sseSubs, ch)

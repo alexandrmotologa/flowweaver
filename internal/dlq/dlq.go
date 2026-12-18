@@ -149,8 +149,12 @@ func (r *Replayer) ReplayOne(ctx context.Context, id string, bypassBreaker bool)
 	req.Header.Set("X-FlowWeaver-Sig", sig)
 	req.Header.Set("X-FlowWeaver-Event-Id", evt.EventID)
 	req.Header.Set("X-FlowWeaver-Idempotency-Key", evt.IdemKey)
+	req.Header.Set("X-FlowWeaver-Workflow", wf.Slug)
 	req.Header.Set("X-FlowWeaver-Replay", "true")
 	req.Header.Set("X-FlowWeaver-Attempt", strconv.Itoa(evt.AttemptCount+1))
+	for k, v := range security.ParseSafeHeadersJSON(evt.HeadersJSON) {
+		req.Header.Set(k, v)
+	}
 
 	started := time.Now()
 	resp, err := r.httpClient.Do(req)

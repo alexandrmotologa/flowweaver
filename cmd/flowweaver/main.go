@@ -178,6 +178,7 @@ func runServe(args []string) error {
 
 	srv := gateway.NewServer(st, gateway.Config{
 		HMACSecret:        secret,
+		AdminToken:        strings.TrimSpace(os.Getenv("FLOWWEAVER_ADMIN_TOKEN")),
 		AllowLocalTargets: *allowLocal,
 		RateLimitRPS:      envFloatOrDefault("FLOWWEAVER_RATE_LIMIT_RPS", 50),
 		RateLimitBurst:    envFloatOrDefault("FLOWWEAVER_RATE_LIMIT_BURST", 100),

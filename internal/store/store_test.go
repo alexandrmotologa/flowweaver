@@ -59,3 +59,43 @@ func TestIdempotencyLockLifecycleAndMismatch(t *testing.T) {
 		t.Fatalf("expected LockAcquired after expiry, got %+v err=%v", res5, err)
 	}
 }
+
+func TestDismissDLQAndDeleteWorkflow(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "del.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Unix(1735000000, 0)
+	if err := st.UpsertWorkflow(ctx, Workflow{Slug: "wf-del", Name: "Del", TargetURL: "https://example.com"}, now); err != nil {
+		t.Fatal(err)
+	}
+	dlqItem, err := st.CreateDLQEvent(ctx, DLQEvent{
+		WorkflowSlug:    "wf-del",
+		IdemKey:         "k1",
+		EventID:         "e1",
+		Status:          DLQPending,
+		FailureReason:   "ERR",
+		OriginalPayload: `{}`,
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.DismissDLQEvent(ctx, dlqItem.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetDLQEvent(ctx, dlqItem.ID)
+	if err != nil || got.Status != DLQRejected {
+		t.Fatalf("expected REJECTED after dismiss, got %+v err=%v", got, err)
+	}
+
+	if err := st.DeleteWorkflow(ctx, "wf-del"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetWorkflow(ctx, "wf-del"); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}

@@ -51,8 +51,10 @@
   }
 
   async function api(url, options = {}) {
+    const adminToken = sessionStorage.getItem("flowweaver_admin_token") || "";
+    const authHeader = adminToken ? { Authorization: `Bearer ${adminToken}` } : {};
     const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      headers: { "Content-Type": "application/json", ...authHeader, ...(options.headers || {}) },
       ...options,
     });
     const text = await res.text();
@@ -66,6 +68,14 @@
       throw new Error(data.message || data.error || `HTTP ${res.status}`);
     }
     return data;
+  }
+
+  function fmtRemaining(expiresAtUnix) {
+    const diff = Number(expiresAtUnix || 0) - Math.floor(Date.now() / 1000);
+    if (diff <= 0) return "Expired";
+    const hrs = Math.floor(diff / 3600);
+    const mins = Math.floor((diff % 3600) / 60);
+    return hrs > 0 ? `${hrs}h ${mins}m left` : `${mins}m left`;
   }
 
   function setSSEState(nextState, label) {
@@ -97,6 +107,7 @@
     if (data.sim_mode) {
       $("sim-mode-select").value = data.sim_mode;
     }
+    $("admin-token-group").classList.toggle("hidden", !data.admin_auth_required);
 
     syncWorkflowSelects(s.workflows || []);
     renderWorkflowCards(s.workflows || []);
@@ -158,6 +169,8 @@
                  <button type="button" class="btn btn-amber btn-sm breaker-action" data-slug="${escapeHTML(wf.slug)}" data-state="HALF_OPEN">Probe Half-Open<span class="sr-only"> for ${escapeHTML(wf.name)}</span></button>`
               : `<button type="button" class="btn btn-danger btn-sm breaker-action" data-slug="${escapeHTML(wf.slug)}" data-state="OPEN">Trip Breaker<span class="sr-only"> for ${escapeHTML(wf.name)}</span></button>`}
             <button type="button" class="btn btn-ghost btn-sm quick-test-btn" data-slug="${escapeHTML(wf.slug)}">Send Test<span class="sr-only"> to ${escapeHTML(wf.name)}</span></button>
+            <button type="button" class="btn btn-ghost btn-sm edit-wf-btn" data-slug="${escapeHTML(wf.slug)}">Edit<span class="sr-only"> ${escapeHTML(wf.name)}</span></button>
+            <button type="button" class="btn btn-ghost btn-sm delete-wf-btn" data-slug="${escapeHTML(wf.slug)}">Delete<span class="sr-only"> ${escapeHTML(wf.name)}</span></button>
           </div>
         </article>
       `;
@@ -226,11 +239,15 @@
       editor.dataset.dlqId = item.id;
     }
     validatePatchEditor();
+    renderDiffPreview(prettyJSON(item.original_payload), editor.value);
 
-    const isResolved = item.status === "RESOLVED";
-    $("save-patch-btn").disabled = isResolved;
-    $("replay-one-btn").disabled = isResolved;
-    $("force-replay-btn").disabled = isResolved;
+    const isDone = item.status === "RESOLVED" || item.status === "REJECTED";
+    $("save-patch-btn").disabled = isDone;
+    $("replay-one-btn").disabled = isDone;
+    $("force-replay-btn").disabled = isDone;
+    $("dismiss-dlq-btn").disabled = isDone;
+    $("format-patch-btn").disabled = isDone;
+    $("reset-patch-btn").disabled = isDone;
 
     let history = [];
     try {
@@ -265,6 +282,30 @@
     }
   }
 
+  function renderDiffPreview(originalPretty, patchedText) {
+    const box = $("ins-diff-box");
+    const pre = $("ins-diff-preview");
+    const origLines = String(originalPretty || "").split("\n");
+    const patLines = String(patchedText || "").split("\n");
+    const maxLen = Math.max(origLines.length, patLines.length);
+    const changes = [];
+    for (let i = 0; i < maxLen; i++) {
+      const a = origLines[i];
+      const b = patLines[i];
+      if (a !== b) {
+        if (a !== undefined) changes.push(`<span class="diff-line-del">- ${escapeHTML(a)}</span>`);
+        if (b !== undefined) changes.push(`<span class="diff-line-add">+ ${escapeHTML(b)}</span>`);
+      }
+    }
+    if (!changes.length) {
+      box.classList.add("hidden");
+      pre.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    pre.innerHTML = changes.join("\n");
+  }
+
   function renderApprovals() {
     const el = $("approvals-list");
     if (!state.approvals.length) {
@@ -285,7 +326,7 @@
           </div>
           <div class="wf-stats-row mono">
             <span>Reason: ${escapeHTML(a.reason)}</span>
-            <span>Expires: ${fmtTime(a.expires_at)}</span>
+            <span>Expires: ${fmtTime(a.expires_at)} (${fmtRemaining(a.expires_at)})</span>
           </div>
           <div class="wf-stats-row mono">
             <span>HMAC Token: ${escapeHTML(sigPreview)}</span>
@@ -295,6 +336,7 @@
             <div class="approval-actions">
               <button type="button" class="btn btn-primary btn-sm approve-decide-btn" data-id="${escapeHTML(a.id)}" data-token="${escapeHTML(a.approve_token)}" data-action="approve">Sign &amp; Approve<span class="sr-only"> ${escapeHTML(a.id)}</span></button>
               <button type="button" class="btn btn-danger btn-sm approve-decide-btn" data-id="${escapeHTML(a.id)}" data-token="${escapeHTML(a.reject_token)}" data-action="reject">Reject<span class="sr-only"> ${escapeHTML(a.id)}</span></button>
+              <button type="button" class="btn btn-ghost btn-sm copy-approval-url-btn" data-id="${escapeHTML(a.id)}" data-token="${escapeHTML(a.approve_token)}">Copy Signed URL<span class="sr-only"> for ${escapeHTML(a.id)}</span></button>
             </div>
           ` : `
             <div class="wf-stats-row mono">
@@ -411,10 +453,24 @@
       const open = panel.classList.toggle("hidden");
       $("toggle-register-btn").setAttribute("aria-expanded", String(!open));
     });
+    $("admin-token-input").value = sessionStorage.getItem("flowweaver_admin_token") || "";
+    $("admin-token-input").addEventListener("input", (e) => {
+      sessionStorage.setItem("flowweaver_admin_token", e.target.value.trim());
+    });
+
     $("close-register-btn").addEventListener("click", () => {
       $("register-panel").classList.add("hidden");
       $("toggle-register-btn").setAttribute("aria-expanded", "false");
     });
+
+    function resetWorkflowForm() {
+      const form = $("register-workflow-form");
+      form.reset();
+      $("wf-slug").readOnly = false;
+      $("reset-wf-form-btn").classList.add("hidden");
+    }
+
+    $("reset-wf-form-btn").addEventListener("click", resetWorkflowForm);
 
     $("register-workflow-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -434,7 +490,7 @@
         notify(`Saved workflow ${payload.slug}`);
         $("register-panel").classList.add("hidden");
         $("toggle-register-btn").setAttribute("aria-expanded", "false");
-        form.reset();
+        resetWorkflowForm();
         await refreshAll();
       } catch (err) {
         notify(err.message, "err");
@@ -482,10 +538,66 @@
         } catch (err) {
           notify(err.message, "err");
         }
+        return;
+      }
+
+      const editBtn = e.target.closest(".edit-wf-btn");
+      if (editBtn) {
+        const wf = (state.summary?.summary?.workflows || []).find((w) => w.slug === editBtn.dataset.slug);
+        if (!wf) return;
+        $("wf-slug").value = wf.slug;
+        $("wf-slug").readOnly = true;
+        $("wf-name").value = wf.name;
+        $("wf-target").value = wf.target_url;
+        $("wf-hourly").value = (wf.hourly_cap_micro_usd / 1_000_000).toFixed(2);
+        $("wf-daily").value = (wf.daily_cap_micro_usd / 1_000_000).toFixed(2);
+        $("wf-cost").value = (wf.estimated_cost_micro_usd / 1_000_000).toFixed(3);
+        $("wf-threshold").value = (wf.approval_threshold_micro_usd / 1_000_000).toFixed(0);
+        $("wf-approval").checked = Boolean(wf.require_human_approval);
+        $("reset-wf-form-btn").classList.remove("hidden");
+        $("register-panel").classList.remove("hidden");
+        $("toggle-register-btn").setAttribute("aria-expanded", "true");
+        $("wf-name").focus();
+        return;
+      }
+
+      const delBtn = e.target.closest(".delete-wf-btn");
+      if (delBtn) {
+        const slug = delBtn.dataset.slug;
+        if (delBtn.dataset.armed !== "1") {
+          delBtn.dataset.armed = "1";
+          delBtn.classList.remove("btn-ghost");
+          delBtn.classList.add("btn-danger");
+          delBtn.innerHTML = `Confirm Delete<span class="sr-only"> ${escapeHTML(slug)}</span>`;
+          setTimeout(() => {
+            if (delBtn.isConnected && delBtn.dataset.armed === "1") {
+              delBtn.dataset.armed = "0";
+              delBtn.classList.remove("btn-danger");
+              delBtn.classList.add("btn-ghost");
+              delBtn.innerHTML = `Delete<span class="sr-only"> ${escapeHTML(slug)}</span>`;
+            }
+          }, 3000);
+          return;
+        }
+        try {
+          await api(`/api/workflows/${encodeURIComponent(slug)}`, { method: "DELETE" });
+          notify(`Deleted workflow ${slug}`);
+          await refreshAll();
+        } catch (err) {
+          notify(err.message, "err");
+        }
       }
     });
 
-    $("dlq-status-filter").addEventListener("change", refreshAll);
+    function syncBatchReplayLabel() {
+      const f = $("dlq-status-filter").value;
+      $("batch-replay-btn").textContent = f === "HOLD_BUDGET_EXCEEDED" ? "Batch Replay Held" : "Batch Replay Pending";
+    }
+
+    $("dlq-status-filter").addEventListener("change", () => {
+      syncBatchReplayLabel();
+      refreshAll();
+    });
     $("dlq-wf-filter").addEventListener("change", refreshAll);
     $("apr-status-filter").addEventListener("change", refreshAll);
 
@@ -496,7 +608,27 @@
       renderDLQList();
     });
 
-    $("ins-patched-input").addEventListener("input", validatePatchEditor);
+    $("ins-patched-input").addEventListener("input", () => {
+      validatePatchEditor();
+      renderDiffPreview($("ins-original").textContent, $("ins-patched-input").value);
+    });
+
+    $("format-patch-btn").addEventListener("click", () => {
+      try {
+        const parsed = JSON.parse($("ins-patched-input").value);
+        $("ins-patched-input").value = JSON.stringify(parsed, null, 2);
+        validatePatchEditor();
+        renderDiffPreview($("ins-original").textContent, $("ins-patched-input").value);
+      } catch {
+        notify("Cannot format invalid JSON", "err");
+      }
+    });
+
+    $("reset-patch-btn").addEventListener("click", () => {
+      $("ins-patched-input").value = $("ins-original").textContent;
+      validatePatchEditor();
+      renderDiffPreview($("ins-original").textContent, $("ins-patched-input").value);
+    });
 
     $("save-patch-btn").addEventListener("click", async () => {
       if (!validatePatchEditor()) {
@@ -548,11 +680,23 @@
     $("replay-one-btn").addEventListener("click", () => replaySelected(false));
     $("force-replay-btn").addEventListener("click", () => replaySelected(true));
 
+    $("dismiss-dlq-btn").addEventListener("click", async () => {
+      try {
+        await api(`/api/dlq/${encodeURIComponent(state.selectedDLQId)}/dismiss`, { method: "POST" });
+        notify(`Dismissed ${state.selectedDLQId}`);
+        await refreshAll();
+      } catch (err) {
+        notify(err.message, "err");
+      }
+    });
+
     $("batch-replay-btn").addEventListener("click", async () => {
+      const f = $("dlq-status-filter").value;
+      const targetStatus = f === "HOLD_BUDGET_EXCEEDED" ? "HOLD_BUDGET_EXCEEDED" : "PENDING";
       try {
         const data = await api("/api/dlq/replay-batch", {
           method: "POST",
-          body: JSON.stringify({ status: "PENDING" }),
+          body: JSON.stringify({ status: targetStatus }),
         });
         const b = data.batch;
         notify(`Batch replay: ${b.succeeded}/${b.total} resolved (${b.failed} failed, ${b.blocked} blocked)`);
@@ -563,6 +707,18 @@
     });
 
     $("approvals-list").addEventListener("click", async (e) => {
+      const copyBtn = e.target.closest(".copy-approval-url-btn");
+      if (copyBtn) {
+        const url = `${window.location.origin}/api/approvals/${encodeURIComponent(copyBtn.dataset.id)}/decide?token=${encodeURIComponent(copyBtn.dataset.token)}`;
+        try {
+          await navigator.clipboard.writeText(url);
+          notify("Copied signed approval URL");
+        } catch {
+          notify("Clipboard unavailable in current context", "err");
+        }
+        return;
+      }
+
       const btn = e.target.closest(".approve-decide-btn");
       if (!btn) return;
       btn.disabled = true;

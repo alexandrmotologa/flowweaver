@@ -182,4 +182,107 @@ func TestGatewayEndToEndFlows(t *testing.T) {
 	if sum.DedupSuppressedTotal < 1 {
 		t.Fatalf("expected at least 1 dedup hit in summary, got %d", sum.DedupSuppressedTotal)
 	}
+
+	// Verify only 1 APPROVED_FORWARDED event was emitted for evt_ref_1 (no duplicate FORWARDED row)
+	events, err := st.ListEvents(context.Background(), "high-value-refund", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvedCount := 0
+	forwardedCount := 0
+	for _, ev := range events {
+		if ev.EventID == "evt_ref_1" {
+			if ev.Outcome == "APPROVED_FORWARDED" {
+				approvedCount++
+			}
+			if ev.Outcome == "FORWARDED" {
+				forwardedCount++
+			}
+		}
+	}
+	if approvedCount != 1 || forwardedCount != 0 {
+		t.Fatalf("expected 1 APPROVED_FORWARDED and 0 FORWARDED events, got approved=%d forwarded=%d", approvedCount, forwardedCount)
+	}
+}
+
+func TestGatewayAdminTokenBudgetValidationAndApprovalBreakerGuard(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "admin_test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv := NewServer(st, Config{
+		HMACSecret:        []byte("admin-test-secret-32-bytes-long!"),
+		AdminToken:        "secret-admin-tok",
+		AllowLocalTargets: true,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Unauthenticated admin mutation -> 401
+	unauthResp, err := http.Post(ts.URL+"/api/workflows", "application/json", strings.NewReader(`{"slug":"x","name":"X","target_url":"`+ts.URL+`/sim/n8n/x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without admin token, got %d", unauthResp.StatusCode)
+	}
+
+	// Invalid budget cap (daily < hourly) -> 400
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/workflows", strings.NewReader(`{"slug":"bad-cap","name":"Bad","target_url":"`+ts.URL+`/sim/n8n/bad","hourly_cap_usd":5,"daily_cap_usd":2,"estimated_cost_usd":0.1}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Authorization", "Bearer secret-admin-tok")
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for daily < hourly, got %d", badResp.StatusCode)
+	}
+
+	// Valid workflow with human approval
+	goodReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/workflows", strings.NewReader(`{"slug":"guarded-wf","name":"Guarded","target_url":"`+ts.URL+`/sim/n8n/guarded","hourly_cap_usd":1,"daily_cap_usd":5,"estimated_cost_usd":0.1,"require_human_approval":true}`))
+	goodReq.Header.Set("Content-Type", "application/json")
+	goodReq.Header.Set("Authorization", "Bearer secret-admin-tok")
+	goodResp, err := http.DefaultClient.Do(goodReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodResp.Body.Close()
+	if goodResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 creating workflow, got %d", goodResp.StatusCode)
+	}
+
+	// Queue approval
+	inResp, err := http.Post(ts.URL+"/ingest/guarded-wf", "application/json", strings.NewReader(`{"event_id":"evt_guard_1","amount_usd":100}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var aprBody map[string]any
+	_ = json.NewDecoder(inResp.Body).Decode(&aprBody)
+	inResp.Body.Close()
+	approveURL, _ := aprBody["approve_url"].(string)
+
+	// Trip breaker to OPEN before approval is clicked
+	tripReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/workflows/guarded-wf/breaker", strings.NewReader(`{"state":"OPEN"}`))
+	tripReq.Header.Set("Content-Type", "application/json")
+	tripReq.Header.Set("Authorization", "Bearer secret-admin-tok")
+	tripResp, err := http.DefaultClient.Do(tripReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tripResp.Body.Close()
+
+	// Approving while OPEN must hold in HOLD_BUDGET_EXCEEDED (202), not bypass breaker
+	decResp, err := http.Post(ts.URL+approveURL, "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decResp.Body.Close()
+	if decResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 HOLD_BUDGET_EXCEEDED when approving while breaker OPEN, got %d", decResp.StatusCode)
+	}
 }

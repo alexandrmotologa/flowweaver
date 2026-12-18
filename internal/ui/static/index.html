@@ -27,6 +27,10 @@
       </div>
 
       <div class="topbar-controls">
+        <form class="control-group hidden" id="admin-token-group" onsubmit="return false">
+          <label for="admin-token-input" class="control-label">Admin Token</label>
+          <input id="admin-token-input" type="password" class="select-input" autocomplete="off" placeholder="Bearer token">
+        </form>
         <div class="control-group">
           <label for="sim-mode-select" class="control-label">n8n Receiver</label>
           <select id="sim-mode-select" class="select-input">
@@ -85,7 +89,8 @@
           <input id="wf-approval" name="require_human_approval" type="checkbox">
           <label for="wf-approval">Require HMAC approval for every run</label>
         </div>
-        <div class="form-actions">
+        <div class="field form-actions">
+          <button type="button" id="reset-wf-form-btn" class="btn btn-ghost hidden">New Blank</button>
           <button type="submit" class="btn btn-primary">Save Workflow</button>
         </div>
       </form>
@@ -149,6 +154,7 @@
                 <option value="PENDING">Pending Failure</option>
                 <option value="HOLD_BUDGET_EXCEEDED">Held (Budget Open)</option>
                 <option value="RESOLVED">Resolved</option>
+                <option value="REJECTED">Dismissed</option>
               </select>
             </div>
             <div class="control-group">
@@ -200,10 +206,19 @@
                 <div class="diff-pane">
                   <div class="pane-label-row">
                     <label for="ins-patched-input" class="section-mini-label">Patched Payload (Editable JSON)</label>
-                    <span id="json-valid-indicator" class="json-badge valid">Valid JSON</span>
+                    <div class="editor-tools">
+                      <button type="button" id="format-patch-btn" class="btn btn-ghost btn-sm">Format</button>
+                      <button type="button" id="reset-patch-btn" class="btn btn-ghost btn-sm">Reset</button>
+                      <span id="json-valid-indicator" class="json-badge valid">Valid JSON</span>
+                    </div>
                   </div>
                   <textarea id="ins-patched-input" class="json-editor mono" rows="10" spellcheck="false"></textarea>
                 </div>
+              </div>
+
+              <div id="ins-diff-box" class="diff-summary hidden">
+                <span class="section-mini-label">Modified Lines vs Original</span>
+                <pre id="ins-diff-preview" class="code-pre mono"></pre>
               </div>
 
               <div class="patch-controls">
@@ -215,6 +230,7 @@
                   <button type="button" id="save-patch-btn" class="btn btn-secondary">Save Patch</button>
                   <button type="button" id="replay-one-btn" class="btn btn-primary">Save &amp; Replay</button>
                   <button type="button" id="force-replay-btn" class="btn btn-amber">Force Replay</button>
+                  <button type="button" id="dismiss-dlq-btn" class="btn btn-danger">Dismiss</button>
                 </div>
               </div>
 
