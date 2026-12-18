@@ -261,7 +261,7 @@
     } else {
       histEl.innerHTML = history.slice().reverse().map((h) => `
         <div class="history-entry mono">
-          <strong>${fmtTime(h.timestamp)}</strong> by ${escapeHTML(h.actor)}${h.note ? " — " + escapeHTML(h.note) : ""}
+          <strong>${fmtTime(h.timestamp)}</strong> by ${escapeHTML(h.actor)}${h.note ? ": " + escapeHTML(h.note) : ""}
         </div>
       `).join("");
     }
