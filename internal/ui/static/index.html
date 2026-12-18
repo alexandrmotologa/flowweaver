@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlowWeaver Operations Console</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect x='2.5' y='2.5' width='19' height='19' rx='5' fill='%23090D16' stroke='%2338BDF8' stroke-width='1.75'/%3E%3Cpath d='M7 9H13.5C15.433 9 17 10.567 17 12.5' stroke='%2322C55E' stroke-width='1.75' stroke-linecap='round'/%3E%3Cpath d='M7 15H11.5' stroke='%23F59E0B' stroke-width='1.75' stroke-linecap='round'/%3E%3Ccircle cx='17' cy='15' r='1.75' fill='%2322C55E'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="#38BDF8" stroke-width="1.75"/>
+          <path d="M7 9H13.5C15.433 9 17 10.567 17 12.5V12.5" stroke="#22C55E" stroke-width="1.75" stroke-linecap="round"/>
+          <path d="M7 15H11.5" stroke="#F59E0B" stroke-width="1.75" stroke-linecap="round"/>
+          <circle cx="17" cy="15" r="1.75" fill="#22C55E"/>
+        </svg>
+        <div class="brand-copy">
+          <h1 class="brand-title">FlowWeaver</h1>
+          <span class="stream-pill" id="sse-status" data-state="connecting">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="sse-label">Connecting</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="control-group">
+          <label for="sim-mode-select" class="control-label">n8n Receiver</label>
+          <select id="sim-mode-select" class="select-input">
+            <option value="healthy">Healthy (200 OK)</option>
+            <option value="fail_503">Fault (503 Unavailable)</option>
+            <option value="rate_limit_429">Rate Limit (429)</option>
+            <option value="slow_timeout">Slow Timeout (1.5s)</option>
+          </select>
+        </div>
+        <button type="button" id="toggle-register-btn" class="btn btn-secondary" aria-expanded="false" aria-controls="register-panel">
+          Register Workflow
+        </button>
+        <button type="button" id="refresh-all-btn" class="btn btn-ghost">
+          Refresh
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="register-panel" class="inline-panel hidden" aria-label="Register workflow">
+      <div class="panel-header">
+        <h2 class="panel-title">Register or Update Workflow</h2>
+        <button type="button" id="close-register-btn" class="btn btn-ghost btn-sm">Close</button>
+      </div>
+      <form id="register-workflow-form" class="workflow-form">
+        <div class="field">
+          <label for="wf-slug">Slug</label>
+          <input id="wf-slug" name="slug" type="text" required pattern="^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$" placeholder="crm-lead-enrich">
+        </div>
+        <div class="field">
+          <label for="wf-name">Display Name</label>
+          <input id="wf-name" name="name" type="text" required placeholder="CRM Lead Enrichment">
+        </div>
+        <div class="field field-wide">
+          <label for="wf-target">Downstream n8n Target URL</label>
+          <input id="wf-target" name="target_url" type="url" required placeholder="http://127.0.0.1:8090/sim/n8n/crm">
+        </div>
+        <div class="field">
+          <label for="wf-hourly">Hourly Cap (USD)</label>
+          <input id="wf-hourly" name="hourly_cap_usd" type="number" step="0.01" min="0.01" value="2.00" required>
+        </div>
+        <div class="field">
+          <label for="wf-daily">Daily Cap (USD)</label>
+          <input id="wf-daily" name="daily_cap_usd" type="number" step="0.01" min="0.01" value="10.00" required>
+        </div>
+        <div class="field">
+          <label for="wf-cost">Est. Run Cost (USD)</label>
+          <input id="wf-cost" name="estimated_cost_usd" type="number" step="0.001" min="0.001" value="0.025" required>
+        </div>
+        <div class="field">
+          <label for="wf-threshold">Approval Threshold (USD)</label>
+          <input id="wf-threshold" name="approval_threshold_usd" type="number" step="1" min="0" value="500">
+        </div>
+        <div class="field field-checkbox">
+          <input id="wf-approval" name="require_human_approval" type="checkbox">
+          <label for="wf-approval">Require HMAC approval for every run</label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Save Workflow</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="telemetry-strip" aria-label="Gateway telemetry overview">
+      <div class="summary-headline">
+        <div class="primary-metric">
+          <span class="metric-label">Deduplication Savings</span>
+          <div class="metric-row">
+            <strong class="metric-hero mono" id="sum-saved-usd">$0.0000</strong>
+            <span class="metric-sub mono" id="sum-suppressed-count">0 duplicates suppressed</span>
+          </div>
+        </div>
+        <div class="telemetry-totals">
+          <div class="total-cell">
+            <span class="cell-label">1h / 24h Spend</span>
+            <span class="cell-value mono" id="sum-spend">$0.0000 / $0.0000</span>
+          </div>
+          <div class="total-cell">
+            <span class="cell-label">Open Breakers</span>
+            <span class="cell-value mono" id="sum-breakers">0</span>
+          </div>
+          <div class="total-cell">
+            <span class="cell-label">DLQ + Held</span>
+            <span class="cell-value mono" id="sum-dlq">0</span>
+          </div>
+          <div class="total-cell">
+            <span class="cell-label">Awaiting Sign-Off</span>
+            <span class="cell-value mono" id="sum-approvals">0</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="workflow-grid" class="workflow-grid" aria-live="polite"></div>
+    </section>
+
+    <section class="workbench" aria-label="Operational workbench">
+      <div class="tab-bar" role="tablist" aria-label="Operations views">
+        <button type="button" role="tab" id="tab-dlq" class="tab-btn active" aria-selected="true" aria-controls="panel-dlq">
+          Dead-Letter Queue &amp; Replay
+          <span class="tab-count mono" id="badge-dlq">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-approvals" class="tab-btn" aria-selected="false" aria-controls="panel-approvals" tabindex="-1">
+          Approval Hold Queue
+          <span class="tab-count mono" id="badge-approvals">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-stream" class="tab-btn" aria-selected="false" aria-controls="panel-stream" tabindex="-1">
+          Live Event Stream &amp; Chaos Tester
+          <span class="tab-count mono" id="badge-events">0</span>
+        </button>
+      </div>
+
+      <div id="panel-dlq" role="tabpanel" aria-labelledby="tab-dlq" class="tab-panel active">
+        <div class="toolbar">
+          <div class="toolbar-filters">
+            <div class="control-group">
+              <label for="dlq-status-filter" class="control-label">Status</label>
+              <select id="dlq-status-filter" class="select-input">
+                <option value="ALL">All Statuses</option>
+                <option value="PENDING">Pending Failure</option>
+                <option value="HOLD_BUDGET_EXCEEDED">Held (Budget Open)</option>
+                <option value="RESOLVED">Resolved</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="dlq-wf-filter" class="control-label">Workflow</label>
+              <select id="dlq-wf-filter" class="select-input">
+                <option value="ALL">All Workflows</option>
+              </select>
+            </div>
+          </div>
+          <div class="toolbar-actions">
+            <button type="button" id="batch-replay-btn" class="btn btn-primary">
+              Batch Replay Pending
+            </button>
+          </div>
+        </div>
+
+        <div class="dlq-layout">
+          <div class="dlq-list-pane" id="dlq-list" aria-label="Dead-letter queue items"></div>
+
+          <div class="dlq-inspector" id="dlq-inspector">
+            <div id="dlq-empty-inspector" class="empty-state">
+              <p class="empty-title">Select a DLQ entry to inspect or patch</p>
+              <p class="empty-copy">Failed deliveries and over-budget holds appear here with redacted headers, payload diffing, and replay controls.</p>
+            </div>
+
+            <div id="dlq-detail" class="hidden">
+              <div class="inspector-head">
+                <div>
+                  <h2 class="inspector-title mono" id="ins-id">dlq_id</h2>
+                  <p class="inspector-meta mono" id="ins-meta"></p>
+                </div>
+                <span class="status-pill" id="ins-status-pill">PENDING</span>
+              </div>
+
+              <div class="error-banner" id="ins-error-box"></div>
+
+              <div class="headers-box">
+                <span class="section-mini-label">Captured Headers (Secrets Redacted)</span>
+                <pre class="code-pre mono" id="ins-headers"></pre>
+              </div>
+
+              <div class="diff-grid">
+                <div class="diff-pane">
+                  <div class="pane-label-row">
+                    <span class="section-mini-label">Original Payload</span>
+                  </div>
+                  <pre class="code-pre mono" id="ins-original"></pre>
+                </div>
+                <div class="diff-pane">
+                  <div class="pane-label-row">
+                    <label for="ins-patched-input" class="section-mini-label">Patched Payload (Editable JSON)</label>
+                    <span id="json-valid-indicator" class="json-badge valid">Valid JSON</span>
+                  </div>
+                  <textarea id="ins-patched-input" class="json-editor mono" rows="10" spellcheck="false"></textarea>
+                </div>
+              </div>
+
+              <div class="patch-controls">
+                <div class="field field-note">
+                  <label for="ins-patch-note">Patch Note</label>
+                  <input id="ins-patch-note" type="text" placeholder="Describe field fix before replay">
+                </div>
+                <div class="patch-buttons">
+                  <button type="button" id="save-patch-btn" class="btn btn-secondary">Save Patch</button>
+                  <button type="button" id="replay-one-btn" class="btn btn-primary">Save &amp; Replay</button>
+                  <button type="button" id="force-replay-btn" class="btn btn-amber">Force Replay</button>
+                </div>
+              </div>
+
+              <div class="history-box">
+                <span class="section-mini-label">Patch Version History</span>
+                <div id="ins-history" class="history-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-approvals" role="tabpanel" aria-labelledby="tab-approvals" class="tab-panel hidden">
+        <div class="toolbar">
+          <div class="toolbar-filters">
+            <div class="control-group">
+              <label for="apr-status-filter" class="control-label">Queue Filter</label>
+              <select id="apr-status-filter" class="select-input">
+                <option value="ALL">All Requests</option>
+                <option value="AWAITING_APPROVAL">Awaiting Approval</option>
+                <option value="APPROVED">Approved</option>
+                <option value="REJECTED">Rejected</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div id="approvals-list" class="approvals-grid"></div>
+      </div>
+
+      <div id="panel-stream" role="tabpanel" aria-labelledby="tab-stream" class="tab-panel hidden">
+        <div class="chaos-grid">
+          <div class="chaos-card">
+            <h2 class="panel-title">Traffic &amp; Chaos Scenarios</h2>
+            <div class="scenario-buttons">
+              <button type="button" class="btn btn-secondary sim-btn" data-scenario="unique">Send Unique Order</button>
+              <button type="button" class="btn btn-secondary sim-btn" data-scenario="duplicate_storm">Fire 4x Duplicate Storm</button>
+              <button type="button" class="btn btn-secondary sim-btn" data-scenario="bad_currency_dlq">Send Invalid Currency to DLQ</button>
+              <button type="button" class="btn btn-secondary sim-btn" data-scenario="fail_503_dlq">Inject 503 Failure to DLQ</button>
+              <button type="button" class="btn btn-amber sim-btn" data-scenario="trip_breaker">Trip AI Spend Breaker</button>
+              <button type="button" class="btn btn-primary sim-btn" data-scenario="high_value_approval">Trigger HMAC Approval</button>
+            </div>
+            <div class="sim-output-wrap">
+              <span class="section-mini-label">Last Simulator Response</span>
+              <pre id="sim-result-output" class="code-pre mono">Ready. Choose a scenario or dispatch a custom webhook.</pre>
+            </div>
+          </div>
+
+          <form id="custom-webhook-form" class="chaos-card">
+            <h2 class="panel-title">Custom Webhook Injector</h2>
+            <div class="custom-form-row">
+              <div class="field">
+                <label for="custom-wf-select">Target Workflow</label>
+                <select id="custom-wf-select" class="select-input">
+                  <option value="stripe-order-sync">stripe-order-sync</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="custom-idem-key">X-Idempotency-Key (Optional)</label>
+                <input id="custom-idem-key" type="text" placeholder="evt_custom_101">
+              </div>
+            </div>
+            <div class="field">
+              <label for="custom-payload">JSON Payload</label>
+              <textarea id="custom-payload" class="json-editor mono" rows="5" spellcheck="false">{"event_id":"evt_live_42","customer":"acme-eu","amount_usd":125.00,"currency":"USD"}</textarea>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Dispatch Webhook</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="table-wrap">
+          <table class="events-table">
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Workflow</th>
+                <th scope="col">Event ID</th>
+                <th scope="col">Outcome</th>
+                <th scope="col">HTTP</th>
+                <th scope="col">Latency</th>
+                <th scope="col">Cost</th>
+                <th scope="col">Detail</th>
+              </tr>
+            </thead>
+            <tbody id="events-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

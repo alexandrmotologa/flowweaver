@@ -1,0 +1,64 @@
+{
+  "name": "FlowWeaver AI DLQ Recovery Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "fw-error-trigger",
+      "name": "n8n Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const err = $input.first().json;\nconst execId = err.execution?.id || 'unknown';\nconst wfName = err.workflow?.name || 'n8n-ai-workflow';\nconst message = err.execution?.error?.message || 'Unhandled n8n node failure';\nreturn [{ json: { event_id: `n8n_err_${execId}`, workflow: wfName, error_message: message, failed_node: err.execution?.lastNodeExecuted || 'unknown', timestamp: new Date().toISOString() } }];"
+      },
+      "id": "fw-format-error",
+      "name": "Format DLQ Failure Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FLOWWEAVER_BASE_URL || 'http://127.0.0.1:8090' }}/ingest/ai-ticket-triage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Idempotency-Key",
+              "value": "={{ $json.event_id }}"
+            },
+            {
+              "name": "X-Sim-Fault",
+              "value": "fail_503"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "fw-push-dlq",
+      "name": "Capture into FlowWeaver DLQ",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300]
+    }
+  ],
+  "connections": {
+    "n8n Error Trigger": {
+      "main": [[{ "node": "Format DLQ Failure Context", "type": "main", "index": 0 }]]
+    },
+    "Format DLQ Failure Context": {
+      "main": [[{ "node": "Capture into FlowWeaver DLQ", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [{ "name": "flowweaver" }]
+}

@@ -1,0 +1,16 @@
+services:
+  flowweaver:
+    build: .
+    ports:
+      - "8090:8090"
+    environment:
+      FLOWWEAVER_ADDR: "0.0.0.0:8090"
+      FLOWWEAVER_DB_PATH: "/data/flowweaver.db"
+      FLOWWEAVER_HMAC_SECRET: "${FLOWWEAVER_HMAC_SECRET:-change-me-in-production}"
+      FLOWWEAVER_ALLOW_LOCAL_TARGETS: "${FLOWWEAVER_ALLOW_LOCAL_TARGETS:-true}"
+    volumes:
+      - flowweaver_data:/data
+    restart: unless-stopped
+
+volumes:
+  flowweaver_data:

@@ -1,0 +1,73 @@
+{
+  "name": "FlowWeaver Order Guard & Spend Callback",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flowweaver-order-guard",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "fw-webhook-trigger",
+      "name": "FlowWeaver Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst sigHeader = item.json.headers['x-flowweaver-sig'] || '';\nconst secret = $env.FLOWWEAVER_HMAC_SECRET;\nif (!secret) {\n  throw new Error('FLOWWEAVER_HMAC_SECRET is required');\n}\nconst parts = Object.fromEntries(sigHeader.split(',').map(p => p.trim().split('=')));\nif (!parts.t || !parts.v1) {\n  throw new Error('Missing X-FlowWeaver-Sig timestamp or v1 signature');\n}\nconst nowSec = Math.floor(Date.now() / 1000);\nif (Math.abs(nowSec - Number(parts.t)) > 300) {\n  throw new Error('Signature timestamp outside 5-minute window');\n}\nconst rawBody = JSON.stringify(item.json.body);\nconst expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${rawBody}`).digest('hex');\nconst a = Buffer.from(parts.v1, 'hex');\nconst b = Buffer.from(expected, 'hex');\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {\n  throw new Error('Invalid FlowWeaver HMAC-SHA256 signature');\n}\nreturn [{ json: { verified: true, event_id: item.json.headers['x-flowweaver-event-id'] || item.json.body.event_id, workflow_slug: item.json.headers['x-flowweaver-workflow'] || 'stripe-order-sync', payload: item.json.body } }];"
+      },
+      "id": "fw-hmac-verify",
+      "name": "Verify X-FlowWeaver-Sig",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.FLOWWEAVER_BASE_URL || 'http://127.0.0.1:8090' }}/api/spend/report",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow_slug: $json.workflow_slug, event_id: $json.event_id, actual_cost_usd: 0.018 }) }}",
+        "options": {}
+      },
+      "id": "fw-spend-callback",
+      "name": "Report Actual Spend to FlowWeaver",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, event_id: $('Verify X-FlowWeaver-Sig').first().json.event_id, verified: true }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "fw-respond",
+      "name": "Respond to FlowWeaver",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [960, 300]
+    }
+  ],
+  "connections": {
+    "FlowWeaver Webhook Trigger": {
+      "main": [[{ "node": "Verify X-FlowWeaver-Sig", "type": "main", "index": 0 }]]
+    },
+    "Verify X-FlowWeaver-Sig": {
+      "main": [[{ "node": "Report Actual Spend to FlowWeaver", "type": "main", "index": 0 }]]
+    },
+    "Report Actual Spend to FlowWeaver": {
+      "main": [[{ "node": "Respond to FlowWeaver", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [{ "name": "flowweaver" }]
+}
