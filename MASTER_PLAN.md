@@ -12,16 +12,16 @@ Companies build mission-critical automations in n8n (order processing, CRM sync,
 2. **Silent workflow failures with lost payloads:** When a downstream OpenAI/CRM endpoint returns `429` or `502`, failed n8n executions sit buried in execution logs without structured payload diffing, safe patching, or one-click batch replay.
 3. **Runaway LLM retry loops & unauthenticated approval callbacks:** Infinite retry loops burn API spend in minutes, while unprotected resume-webhook URLs inside Slack/Telegram approvals lack cryptographic HMAC verification.
 
-### 1.2 Ecosystem Audit Across `B:\workgit` (0% Overlap)
-An audit of existing workflow, webhook, and AI reliability repositories in `B:\workgit` confirms zero functional duplication:
-- `n8n-nodes-guardrails`: In-workflow npm node package handling PII masking and prompt injection checks inside an individual n8n execution step.
-- `n8n-enterprise-ai-pack`: Domain workflow blueprints for AP 3-way invoice matching, B2B lead qualification, and pgvector RAG inside n8n.
-- `n8nflow-guard`: Static Go CLI linter and SAST scanner for exported n8n workflow JSON files with SARIF output.
-- `swarmpulse`: Observability trace scrubber for multi-agent execution telemetry.
-- `idemgate`: Generic Java/Spring Boot HTTP idempotency sidecar implementing IETF Draft-04 for arbitrary REST services backed by Redis/Caffeine.
-- `hookrelay`: Outbound webhook delivery engine (replaces Svix/Hookdeck) where internal apps publish events and `hookrelay` signs and delivers them to external customer endpoints.
-- `hook-trap`: Local Python/FastAPI developer webhook catcher and WebSocket request inspector for local tunnel-free testing.
-- `tokencircuit`: TypeScript/Fastify reverse proxy sitting in front of LLM provider APIs (`/v1/chat/completions`, `/v1/messages`) for cross-provider failover and model downgrading.
+### 1.2 Ecosystem Positioning (0% Overlap)
+Clear functional boundaries across companion workflow, webhook, and AI reliability repositories:
+- [`n8n-nodes-guardrails`](https://github.com/alexandrmotologa/n8n-nodes-guardrails): In-workflow npm node package handling PII masking and prompt injection checks inside an individual n8n execution step.
+- [`n8n-enterprise-ai-pack`](https://github.com/alexandrmotologa/n8n-enterprise-ai-pack): Domain workflow blueprints for AP 3-way invoice matching, B2B lead qualification, and pgvector RAG inside n8n.
+- [`n8nflow-guard`](https://github.com/alexandrmotologa/n8nflow-guard): Static Go CLI linter and SAST scanner for exported n8n workflow JSON files with SARIF output.
+- [`swarmpulse`](https://github.com/alexandrmotologa/swarmpulse): Observability trace scrubber for multi-agent execution telemetry.
+- [`idemgate`](https://github.com/alexandrmotologa/idemgate): Generic Java/Spring Boot HTTP idempotency sidecar implementing IETF Draft-04 for arbitrary REST services backed by Redis/Caffeine.
+- [`hookrelay`](https://github.com/alexandrmotologa/hookrelay): Outbound webhook delivery engine (replaces Svix/Hookdeck) where internal apps publish events and `hookrelay` signs and delivers them to external customer endpoints.
+- [`hook-trap`](https://github.com/alexandrmotologa/hook-trap): Local Python/FastAPI developer webhook catcher and WebSocket request inspector for local tunnel-free testing.
+- [`tokencircuit`](https://github.com/alexandrmotologa/tokencircuit): TypeScript/Fastify reverse proxy sitting in front of LLM provider APIs (`/v1/chat/completions`, `/v1/messages`) for cross-provider failover and model downgrading.
 - `flowweaver` (this project): An inbound **n8n Webhook Governance & Reliability Proxy** written in Go 1.27 with SQLite WAL persistence. It sits directly between external webhook senders (Stripe, CRM, Telegram) and downstream n8n workflows, combining atomic SHA-256 idempotency locking, a per-workflow sliding-window LLM spend circuit breaker that holds over-budget webhooks instead of dropping them, an interactive Dead-Letter Queue (DLQ) JSON patch-and-replay console, single-use HMAC-SHA256 human approval links, and ready-to-import n8n wrapper templates.
 
 ### 1.3 Portfolio, GitHub and LinkedIn Positioning
@@ -108,12 +108,12 @@ Each inbound event resolves an idempotency key `K`: either explicit `X-Idempoten
 - **Language:** Clean English-only UI (`EN`) across Go CLI flags and Embedded Web Console.
 - **No Mockups:** Real HTTP requests through the compiled Go 1.27 server, real SQLite WAL database persistence across restarts, real cryptographic HMAC verification (`crypto/hmac`), and real downstream HTTP target receiver (supporting instant `200`, `503`, or latency injection).
 - **Responsive & WCAG 2.1 AA:** Embedded console verified via Playwright across `320px` to `1920px` (`0` overflow, `white-space: nowrap; flex-shrink: 0` on controls) + `accesslumens` (`0` Critical/Serious issues).
-- **Portfolio Integration:** Omit Vercel deploy; publish Go source + n8n templates + Dockerfile/Compose on GitHub, capture real Dark Ops Console screenshots & Go CLI demo GIF (`docs/images/flowweaver_demo.gif`), sync `mtlg-site` + `mtlglabs-space`, and broadcast via `B:\workgit\broadcast_x.js`.
+- **Release Distribution:** Omit Vercel deploy; publish Go source + n8n templates + Dockerfile/Compose on GitHub, with real Dark Ops Console screenshots and Go CLI demo GIF (`docs/images/flowweaver_demo.gif`).
 
 ## 6. Directory Structure
 
 ```text
-B:\workgit\flowweaver\
+flowweaver/
 ├── cmd/flowweaver/main.go                   # CLI runner (`serve`, `replay`, `stats`, `--allow-local-targets`)
 ├── internal/
 │   ├── gateway/                             # HTTP ingest, idempotency lock & downstream forwarder
@@ -148,4 +148,4 @@ B:\workgit\flowweaver\
 3. **Phase 3: Embedded Dark Ops Web Console (`internal/ui/`)**
    - Build responsive Dark Mission-Control console with live circuit-breaker gauges, side-by-side JSON payload patch editor, approval decision cards, and 1-click chaos traffic tester.
 4. **Phase 4: Real Verification, Branding, Media & Portfolio Sync**
-   - Run `go test ./...` + `go vet ./...`, launch live local server, verify duplicate suppression + breaker trip + HMAC approval + DLQ replay via Playwright across `320px..1920px` + `accesslumens`, create logo/screenshots/demo GIF (`docs/images/flowweaver_demo.gif`), update README, sync `mtlg-site` + `mtlglabs-space`, and broadcast via `B:\workgit\broadcast_x.js`.
+   - Run `go test ./...` + `go vet ./...`, launch live local server, verify duplicate suppression + breaker trip + HMAC approval + DLQ replay via Playwright across `320px..1920px` + `accesslumens`, capture logo, screenshots, and demo GIF (`docs/images/flowweaver_demo.gif`), and update README.

@@ -22,18 +22,18 @@
 
 FlowWeaver is a single Go 1.27 binary backed by SQLite in WAL mode with an embedded operations console. It sits in front of n8n webhooks to stop duplicate execution storms, cap runaway LLM spend with a sliding-window circuit breaker, hold high-risk executions behind single-use HMAC-SHA256 approval links, and capture failed payloads in an interactive Dead-Letter Queue (DLQ) for inline JSON patching and replay.
 
-## Ecosystem Positioning (`B:\workgit`)
+## Ecosystem Positioning
 
-FlowWeaver fills a distinct layer among workflow and webhook tools in the ecosystem with zero functional duplication:
+FlowWeaver fills a distinct layer among companion workflow and webhook tools with zero functional duplication:
 
-- `n8n-nodes-guardrails`: In-workflow npm node for PII masking and prompt injection checks inside a single n8n step.
-- `n8n-enterprise-ai-pack`: Domain n8n workflow templates for AP matching, lead qualification, and RAG.
-- `n8nflow-guard`: Static Go CLI security linter for exported n8n workflow JSON files.
-- `swarmpulse`: Multi-agent observability trace scrubber in Go.
-- `idemgate`: Generic Java/Spring Boot HTTP idempotency sidecar using IETF Draft-04 with Redis or Caffeine.
-- `hookrelay`: Outbound webhook delivery engine for publishing signed events to external customer endpoints.
-- `hook-trap`: Local Python/FastAPI developer webhook catcher and request inspector.
-- `tokencircuit`: TypeScript/Fastify reverse proxy sitting in front of LLM provider APIs for failover and model downgrading.
+- [`n8n-nodes-guardrails`](https://github.com/alexandrmotologa/n8n-nodes-guardrails): In-workflow npm node for PII masking and prompt injection checks inside a single n8n step.
+- [`n8n-enterprise-ai-pack`](https://github.com/alexandrmotologa/n8n-enterprise-ai-pack): Domain n8n workflow templates for AP matching, lead qualification, and RAG.
+- [`n8nflow-guard`](https://github.com/alexandrmotologa/n8nflow-guard): Static Go CLI security linter for exported n8n workflow JSON files.
+- [`swarmpulse`](https://github.com/alexandrmotologa/swarmpulse): Multi-agent observability trace scrubber in Go.
+- [`idemgate`](https://github.com/alexandrmotologa/idemgate): Generic Java/Spring Boot HTTP idempotency sidecar using IETF Draft-04 with Redis or Caffeine.
+- [`hookrelay`](https://github.com/alexandrmotologa/hookrelay): Outbound webhook delivery engine for publishing signed events to external customer endpoints.
+- [`hook-trap`](https://github.com/alexandrmotologa/hook-trap): Local Python/FastAPI developer webhook catcher and request inspector.
+- [`tokencircuit`](https://github.com/alexandrmotologa/tokencircuit): TypeScript/Fastify reverse proxy sitting in front of LLM provider APIs for failover and model downgrading.
 - `flowweaver`: Inbound n8n webhook reliability proxy combining atomic SHA-256 idempotency, sliding-window USD spend breaking with zero-drop budget holds, cryptographic human approvals, interactive DLQ payload patch-and-replay, and importable n8n wrapper blueprints.
 
 ## Core Capabilities
